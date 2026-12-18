@@ -55,6 +55,24 @@ test('a module no spec cites is unmapped unless ignored, and compose volumes are
   assert.ok(!driftOf({ root: tree(files), specDir: 'docs/architecture', ignore: ['docs', 'worker'] }).unmapped.some((u) => u.name === 'worker'));
 });
 
+test('CI and test helpers are never unmapped, deployment helpers still are', () => {
+  const helpers = {
+    ...CODE,
+    'scripts/ci/select_ios_simulator.py': 'import json\n',
+    'scripts/ci/test_select_ios_simulator.py': 'import unittest\n',
+    'scripts/build_design_system.sh': 'npm run build\n',
+    'tests/conftest.py': 'import pytest\n',
+    'tests/test_api.py': 'def test_api(): pass\n',
+    '.github/workflows/ci.yml': 'on: push\n',
+    'docs/architecture/server.json': SPEC,
+  };
+  assert.deepEqual(driftOf({ root: tree(helpers), specDir: 'docs/architecture', ignore: ['docs'] }).unmapped, []);
+
+  const deployment = { ...helpers, 'scripts/env.py': 'import subprocess\n', Dockerfile: 'FROM python:3.12\n' };
+  const d = driftOf({ root: tree(deployment), specDir: 'docs/architecture', ignore: ['docs'] });
+  assert.deepEqual(d.unmapped.map((u) => `${u.kind}:${u.name}`).sort(), ['infra:Dockerfile', 'module:scripts']);
+});
+
 test('render problems and nodes without evidence are reported', () => {
   const spec = { ...SPEC, nodes: [...SPEC.nodes, { id: 'q', label: 'x'.repeat(60), row: 1, col: 0 }, { id: 'maybe', label: 'Maybe', kind: 'optional', row: 1, col: 1 }] };
   const d = driftOf({ root: tree({ ...CODE, 'docs/architecture/server.json': spec }), specDir: 'docs/architecture', ignore: ['docs'] });
