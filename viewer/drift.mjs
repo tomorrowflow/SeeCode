@@ -16,12 +16,13 @@ const SC = fileURLToPath(new URL('../skills/seecode/scripts/seecode.mjs', import
 export const MATCH_RULES = {
   module: 'mapped when an evidence file is under the module directory, or a node id or label equals its name; a module whose code files all sit under a ci, test or tests directory is a CI or test helper and never unmapped',
   tech: 'mapped when a node id, label, sub or tag contains the tech name, or an evidence entry cites its file',
-  infra: 'a compose service is mapped when a node id, label, sub or tag contains its name; any other infra file when an evidence entry cites it; CI workflows are never unmapped',
+  infra: 'a compose service is mapped when a node id, label, sub or tag contains its name; any other infra file when an evidence entry cites it; a CI workflow with no deploy, publish or release step is never unmapped',
 };
 
+const DEPLOY_STEP = /\b(deploy\w*|publish\w*|release\w*)\b|docker\s+push|^\s*environment:/im;
 const HELPER_DIRS = new Set(['ci', 'test', 'tests']);
 // The extensions SeeCode's scan counts as module files: CODE in skills/seecode/scripts/lib/scan/scan.mjs.
-const SCAN_CODE = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java', '.kt', '.rb', '.php', '.cs', '.swift', '.scala', '.ex', '.exs']);
+export const SCAN_CODE = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java', '.kt', '.rb', '.php', '.cs', '.swift', '.scala', '.ex', '.exs']);
 
 function seecode(args, cwd) {
   const r = spawnSync(process.execPath, [SC, ...args], { cwd, encoding: 'utf8', maxBuffer: 64 << 20 });
@@ -98,6 +99,7 @@ export function driftOf({ root, specDir, ignore = [] }) {
   const helperOnly = (dir) => readdirSync(join(root, dir), { recursive: true })
     .filter((f) => SCAN_CODE.has(extname(f).toLowerCase()))
     .every((f) => inHelperDir(join(dir, f)));
+  const deploys = (file) => DEPLOY_STEP.test(readFileSync(join(root, file), 'utf8'));
   const scan = seecode(['scan', root], root);
   const unmapped = scan.ok ? [] : [{ kind: 'scan-failed', name: scan.error || 'scan failed' }];
   for (const m of scan.modules || []) {
@@ -110,7 +112,7 @@ export function driftOf({ root, specDir, ignore = [] }) {
     unmapped.push({ kind: 'tech', name: tech, at: where });
   }
   for (const i of scan.infra || []) {
-    if (ignored(i.file) || i.kind === 'ci') continue;
+    if (ignored(i.file) || (i.kind === 'ci' && !deploys(i.file))) continue;
     if (i.kind === 'compose') {
       const volumes = composeVolumes(join(root, i.file));
       for (const s of i.services || []) if (!volumes.has(s) && !ignored(s) && !named(s)) unmapped.push({ kind: 'infra', name: s, at: i.file });
