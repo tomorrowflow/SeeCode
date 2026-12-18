@@ -7,17 +7,22 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git, parseBoards, readState } from './boards.mjs';
 
 const SC = fileURLToPath(new URL('../skills/seecode/scripts/seecode.mjs', import.meta.url));
 
 export const MATCH_RULES = {
-  module: 'mapped when an evidence file is under the module directory, or a node id or label equals its name',
+  module: 'mapped when an evidence file is under the module directory, or a node id or label equals its name; a module whose code files all sit under a ci, test or tests directory is a CI or test helper and never unmapped',
   tech: 'mapped when a node id, label, sub or tag contains the tech name, or an evidence entry cites its file',
-  infra: 'a compose service is mapped when a node id, label, sub or tag contains its name; any other infra file when an evidence entry cites it',
+  infra: 'a compose service is mapped when a node id, label, sub or tag contains its name; any other infra file when an evidence entry cites it; a CI workflow with no deploy, publish or release step is never unmapped',
 };
+
+const DEPLOY_STEP = /\b(deploy\w*|publish\w*|release\w*)\b|docker\s+push|^\s*environment:/im;
+const HELPER_DIRS = new Set(['ci', 'test', 'tests']);
+// The extensions SeeCode's scan counts as module files: CODE in skills/seecode/scripts/lib/scan/scan.mjs.
+export const SCAN_CODE = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java', '.kt', '.rb', '.php', '.cs', '.swift', '.scala', '.ex', '.exs']);
 
 function seecode(args, cwd) {
   const r = spawnSync(process.execPath, [SC, ...args], { cwd, encoding: 'utf8', maxBuffer: 64 << 20 });
@@ -90,19 +95,24 @@ export function driftOf({ root, specDir, ignore = [] }) {
   const ignored = (s) => ignore.some((i) => s === i || s.startsWith(`${i}/`));
   const cites = (file) => evidence.some((e) => e.file === file);
   const named = (name) => nodes.some((n) => nodeText(n).includes(words(name)));
+  const inHelperDir = (file) => file.split('/').slice(0, -1).some((d) => HELPER_DIRS.has(d));
+  const helperOnly = (dir) => readdirSync(join(root, dir), { recursive: true })
+    .filter((f) => SCAN_CODE.has(extname(f).toLowerCase()))
+    .every((f) => inHelperDir(join(dir, f)));
+  const deploys = (file) => DEPLOY_STEP.test(readFileSync(join(root, file), 'utf8'));
   const scan = seecode(['scan', root], root);
   const unmapped = scan.ok ? [] : [{ kind: 'scan-failed', name: scan.error || 'scan failed' }];
   for (const m of scan.modules || []) {
     if (ignored(m.dir)) continue;
     const mapped = evidence.some((e) => String(e.file).startsWith(`${m.dir}/`)) || nodes.some((n) => words(n.id) === words(m.dir) || words(n.label) === words(m.dir));
-    if (!mapped) unmapped.push({ kind: 'module', name: m.dir, files: m.files });
+    if (!mapped && !helperOnly(m.dir)) unmapped.push({ kind: 'module', name: m.dir, files: m.files });
   }
   for (const [tech, where] of Object.entries(scan.tech || {})) {
     if (ignored(tech) || named(tech) || cites(String(where).replace(/:\d+$/, ''))) continue;
     unmapped.push({ kind: 'tech', name: tech, at: where });
   }
   for (const i of scan.infra || []) {
-    if (ignored(i.file)) continue;
+    if (ignored(i.file) || (i.kind === 'ci' && !deploys(i.file))) continue;
     if (i.kind === 'compose') {
       const volumes = composeVolumes(join(root, i.file));
       for (const s of i.services || []) if (!volumes.has(s) && !ignored(s) && !named(s)) unmapped.push({ kind: 'infra', name: s, at: i.file });

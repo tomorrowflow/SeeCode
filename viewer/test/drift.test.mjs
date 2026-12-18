@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseBoards, refreshBoard } from '../boards.mjs';
-import { driftOf, driftReport, writeReport } from '../drift.mjs';
+import { driftOf, driftReport, SCAN_CODE, writeReport } from '../drift.mjs';
 
 const SPEC = {
   type: 'architecture', title: 'Server',
@@ -53,6 +53,40 @@ test('a module no spec cites is unmapped unless ignored, and compose volumes are
   const d = driftOf({ root: tree(files), specDir: 'docs/architecture', ignore: ['docs'] });
   assert.deepEqual(d.unmapped.map((u) => `${u.kind}:${u.name}`).sort(), ['infra:cache', 'module:worker']);
   assert.ok(!driftOf({ root: tree(files), specDir: 'docs/architecture', ignore: ['docs', 'worker'] }).unmapped.some((u) => u.name === 'worker'));
+});
+
+test('CI and test helpers are never unmapped, deployment helpers still are', () => {
+  const helpers = {
+    ...CODE,
+    'scripts/ci/select_ios_simulator.py': 'import json\n',
+    'scripts/ci/test_select_ios_simulator.py': 'import unittest\n',
+    'scripts/build_design_system.sh': 'npm run build\n',
+    'tests/conftest.py': 'import pytest\n',
+    'tests/test_api.py': 'def test_api(): pass\n',
+    '.github/workflows/ci.yml': 'on: push\n',
+    'docs/architecture/server.json': SPEC,
+  };
+  assert.deepEqual(driftOf({ root: tree(helpers), specDir: 'docs/architecture', ignore: ['docs'] }).unmapped, []);
+
+  const deployment = { ...helpers, 'scripts/env.py': 'import subprocess\n', Dockerfile: 'FROM python:3.12\n' };
+  const d = driftOf({ root: tree(deployment), specDir: 'docs/architecture', ignore: ['docs'] });
+  assert.deepEqual(d.unmapped.map((u) => `${u.kind}:${u.name}`).sort(), ['infra:Dockerfile', 'module:scripts']);
+});
+
+test('a deploy workflow stays in drift, a CI-only workflow does not', () => {
+  const base = { ...CODE, 'docs/architecture/server.json': SPEC, '.github/workflows/ci.yml': 'on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n' };
+  assert.deepEqual(driftOf({ root: tree(base), specDir: 'docs/architecture', ignore: ['docs'] }).unmapped, []);
+  const deploy = { ...base, '.github/workflows/prod.yml': 'on: push\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ssh prod docker compose up -d\n' };
+  const d = driftOf({ root: tree(deploy), specDir: 'docs/architecture', ignore: ['docs'] });
+  assert.deepEqual(d.unmapped.map((u) => `${u.kind}:${u.name}`), ['infra:.github/workflows/prod.yml']);
+});
+
+test('the module extensions match the ones SeeCode scans', () => {
+  const scan = readFileSync(new URL('../../skills/seecode/scripts/lib/scan/scan.mjs', import.meta.url), 'utf8');
+  const body = /^const CODE = \{(.*)\};$/m.exec(scan)?.[1];
+  assert.ok(body, 'CODE literal found in scan.mjs');
+  const upstream = [...body.matchAll(/'(\.\w+)':/g)].map((m) => m[1]).sort();
+  assert.deepEqual([...SCAN_CODE].sort(), upstream);
 });
 
 test('render problems and nodes without evidence are reported', () => {
